@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "226655699551",
+    "project_id": "parentbridge-e5e0e",
+    "storage_bucket": "parentbridge-e5e0e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:226655699551:android:5ad30ffd28e504581a11ea",
+        "android_client_info": {
+          "package_name": "com.example.parent_bridge"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAqOBRUujeVJii4GsQY5Aa6a0riyIrAC3w"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

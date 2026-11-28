@@ -1,0 +1,636 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function admin() {
+      return signedIn() && request.auth.token.admin == true;
+    }
+
+    function hasUserProfile() {
+      return signedIn()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isTeacher() {
+      return hasUserProfile() && userProfile().role == 'teacher';
+    }
+
+    function isParent() {
+      return hasUserProfile() && userProfile().role == 'parent';
+    }
+
+    function teacherClass() {
+      return userProfile().classId;
+    }
+
+    function linkedStudent() {
+      return userProfile().studentId;
+    }
+
+    function studentExists(studentId) {
+      return exists(
+        /databases/$(database)/documents/students/$(studentId)
+      );
+    }
+
+    function studentData(studentId) {
+      return get(
+        /databases/$(database)/documents/students/$(studentId)
+      ).data;
+    }
+
+    function parentClass() {
+      return isParent() && userProfile().classId is string
+          ? userProfile().classId
+          : '';
+    }
+
+    function sameClass(firstClassId, secondClassId) {
+      return firstClassId is string
+          && secondClassId is string
+          && firstClassId.trim().upper() == secondClassId.trim().upper();
+    }
+
+    function canReadClass(classId) {
+      return admin() || (isTeacher() && sameClass(teacherClass(), classId));
+    }
+
+    function canReadStudentData(classId, studentId) {
+      return admin()
+          || (isTeacher() && sameClass(teacherClass(), classId))
+          || (isParent() && parentOwnsStudent(studentId));
+    }
+
+    function teacherCanWriteClass(classId) {
+      return admin() || (isTeacher() && sameClass(teacherClass(), classId));
+    }
+
+    function teacherAssignedAnnouncementClass(classId) {
+      return isTeacher()
+          && classId is string
+          && sameClass(teacherClass(), classId);
+    }
+
+    function canReadAnnouncementClass(classId) {
+      return admin()
+          || teacherAssignedAnnouncementClass(classId)
+          || (isParent() && sameClass(parentClass(), classId));
+    }
+
+    function teacherCanWriteAnnouncementClass(classId) {
+      return admin() || teacherAssignedAnnouncementClass(classId);
+    }
+
+    function parentOwnsStudent(studentId) {
+      return isParent()
+          && linkedStudent() == studentId
+          && studentExists(studentId)
+          && (studentData(studentId).parentId == request.auth.uid
+              || studentData(studentId).parentId == '');
+    }
+
+    function canReadUnlinkedStudentForSignup() {
+      // New Auth accounts have no user profile until the signup transaction commits.
+      return signedIn() && !hasUserProfile();
+    }
+
+    function parentLinkedToTeacherClass() {
+      return isTeacher()
+          && resource.data.role == 'parent'
+          && sameClass(teacherClass(), resource.data.classId);
+    }
+
+    function parentCanReadOwnClassTeacher() {
+      return isParent()
+          && resource.data.role == 'teacher'
+          && sameClass(resource.data.classId, parentClass());
+    }
+
+    function activeFacultyRecord(facultyId) {
+      return facultyId is string
+          && exists(
+            /databases/$(database)/documents/faculty_verification/$(facultyId)
+          )
+          && get(
+            /databases/$(database)/documents/faculty_verification/$(facultyId)
+          ).data.facultyId == facultyId
+          && get(
+            /databases/$(database)/documents/faculty_verification/$(facultyId)
+          ).data.isActive == true
+          && getAfter(
+            /databases/$(database)/documents/faculty_verification/$(facultyId)
+          ).data.claimedBy == request.auth.uid;
+    }
+
+    function linkedParent(parentId, studentId, classId) {
+      return exists(/databases/$(database)/documents/users/$(parentId))
+          && get(/databases/$(database)/documents/users/$(parentId)).data.role
+              == 'parent'
+          && get(/databases/$(database)/documents/users/$(parentId)).data.studentId
+              == studentId
+          && sameClass(
+            get(/databases/$(database)/documents/users/$(parentId)).data.classId,
+            classId
+          )
+          && studentExists(studentId)
+          && studentData(studentId).parentId == parentId
+          && sameClass(studentData(studentId).classId, classId);
+    }
+
+    function linkedTeacher(teacherId, classId) {
+      return exists(/databases/$(database)/documents/users/$(teacherId))
+          && get(/databases/$(database)/documents/users/$(teacherId)).data.role
+              == 'teacher'
+          && sameClass(
+            get(/databases/$(database)/documents/users/$(teacherId)).data.classId,
+            classId
+          )
+          && (!exists(
+                /databases/$(database)/documents/teacher_class_assignments/$(classId)
+              )
+              || get(
+                /databases/$(database)/documents/teacher_class_assignments/$(classId)
+              ).data.teacherId == teacherId);
+    }
+
+    match /faculty_verification/{facultyId} {
+      // Signup reads one known record before the Firebase account exists.
+      allow get: if true;
+      allow list: if admin();
+      allow create, delete: if admin();
+      allow update: if admin()
+          || (signedIn()
+              && resource.data.isActive == true
+              && (!('claimedBy' in resource.data)
+                  || resource.data.claimedBy == ''
+                  || resource.data.claimedBy == null)
+              && request.resource.data.claimedBy == request.auth.uid
+              && existsAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              )
+              && getAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              ).data.role == 'teacher'
+              && getAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              ).data.facultyId == facultyId
+              && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['claimedBy', 'claimedAt']))
+          || (signedIn()
+              && resource.data.claimedBy == request.auth.uid
+              && !('claimedBy' in request.resource.data)
+              && !existsAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              )
+              && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['claimedBy', 'claimedAt']));
+    }
+
+    match /teacher_class_assignments/{classId} {
+      allow get: if admin() || signedIn();
+      allow list: if admin();
+      allow create: if signedIn()
+          && request.resource.data.classId == classId
+          && request.resource.data.teacherId == request.auth.uid
+          && existsAfter(
+            /databases/$(database)/documents/users/$(request.auth.uid)
+          )
+          && getAfter(
+            /databases/$(database)/documents/users/$(request.auth.uid)
+          ).data.role == 'teacher'
+          && getAfter(
+            /databases/$(database)/documents/users/$(request.auth.uid)
+          ).data.classId is string
+          && sameClass(
+            getAfter(
+              /databases/$(database)/documents/users/$(request.auth.uid)
+            ).data.classId,
+            classId
+          )
+          && request.resource.data.keys().hasOnly([
+            'classId',
+            'teacherId',
+            'facultyId',
+            'createdAt'
+          ]);
+      allow update: if admin();
+      allow delete: if admin()
+          || (signedIn()
+              && resource.data.teacherId == request.auth.uid
+              && !existsAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              ));
+    }
+
+    match /users/{uid} {
+      allow get: if admin()
+          || (signedIn() && uid == request.auth.uid)
+          || (isTeacher()
+              && resource.data.classId is string
+              && sameClass(teacherClass(), resource.data.classId))
+          || parentLinkedToTeacherClass()
+          || parentCanReadOwnClassTeacher();
+      allow list: if admin()
+          || (isTeacher()
+              && resource.data.classId is string
+              && sameClass(teacherClass(), resource.data.classId))
+          || parentLinkedToTeacherClass()
+          || parentCanReadOwnClassTeacher();
+
+      // Parent self-registration proves the link with the student's roll number.
+      allow create: if admin()
+          || (signedIn()
+              && uid == request.auth.uid
+              && request.resource.data.role == 'teacher'
+              && request.resource.data.approvalStatus == 'approved'
+              && request.resource.data.facultyId is string
+              && request.resource.data.facultyId.matches('^TCH[0-9]{3,}$')
+              && activeFacultyRecord(request.resource.data.facultyId)
+              && request.resource.data.classIds is list
+              && request.resource.data.classIds.size() == 1
+              && request.resource.data.classId is string
+              && request.resource.data.classIds[0]
+                  == request.resource.data.classId
+              && request.resource.data.classId.matches(
+                '^[A-Za-z0-9][A-Za-z0-9_-]*$'
+              )
+              && existsAfter(
+                /databases/$(database)/documents/teacher_class_assignments/$(request.resource.data.classId)
+              )
+              && getAfter(
+                /databases/$(database)/documents/teacher_class_assignments/$(request.resource.data.classId)
+              ).data.teacherId == request.auth.uid
+              && request.resource.data.name is string
+              && request.resource.data.name.size() > 0
+              && request.resource.data.email is string
+              && request.resource.data.email.size() > 0
+              && request.resource.data.keys().hasOnly([
+                'name',
+                'email',
+                'role',
+                'title',
+                'classId',
+                'classIds',
+                'facultyId',
+                'approvalStatus',
+                'createdAt'
+              ]))
+          || (signedIn()
+              && uid == request.auth.uid
+              && request.resource.data.role == 'parent'
+              && request.resource.data.studentId is string
+              && request.resource.data.rollNumber is string
+              && studentExists(request.resource.data.studentId)
+              && studentData(request.resource.data.studentId).rollNumber
+                  is string
+              && studentData(request.resource.data.studentId).rollNumber
+                  .lower() == request.resource.data.rollNumber.lower()
+              && sameClass(
+                request.resource.data.classId,
+                studentData(request.resource.data.studentId).classId
+              )
+              && getAfter(
+                /databases/$(database)/documents/students/$(request.resource.data.studentId)
+              ).data.parentId == request.auth.uid
+              && request.resource.data.keys().hasOnly([
+                'name',
+                'email',
+                'role',
+                'title',
+                'studentId',
+                'rollNumber',
+                'classId',
+                'createdAt'
+              ]));
+
+      allow update: if admin()
+          || (signedIn()
+              && uid == request.auth.uid
+              && resource.data.role == 'parent'
+              && request.resource.data.role == 'parent'
+              && request.resource.data.studentId == resource.data.studentId
+              && studentExists(linkedStudent())
+              && sameClass(
+                request.resource.data.classId,
+                studentData(linkedStudent()).classId
+              )
+              && !('rollNumber' in request.resource.data)
+              && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['classId', 'rollNumber']));
+      allow delete: if admin()
+          || (signedIn()
+              && uid == request.auth.uid
+              && resource.data.role == 'teacher'
+              && !existsAfter(
+                /databases/$(database)/documents/teacher_class_assignments/$(resource.data.classId)
+              )
+              && getAfter(
+                /databases/$(database)/documents/faculty_verification/$(resource.data.facultyId)
+              ).data.claimedBy != request.auth.uid)
+          || (signedIn()
+              && uid == request.auth.uid
+              && resource.data.role == 'parent'
+              && existsAfter(
+                /databases/$(database)/documents/students/$(resource.data.studentId)
+              )
+              && getAfter(
+                /databases/$(database)/documents/students/$(resource.data.studentId)
+              ).data.parentId == '');
+    }
+
+    match /students/{studentId} {
+      allow get: if admin()
+          || (isTeacher()
+              && sameClass(teacherClass(), resource.data.classId))
+          || parentOwnsStudent(studentId)
+          || canReadUnlinkedStudentForSignup();
+      allow list: if admin()
+          || (isTeacher()
+              && sameClass(teacherClass(), resource.data.classId))
+          || parentOwnsStudent(studentId);
+      allow create: if teacherCanWriteClass(request.resource.data.classId)
+          && request.resource.data.id == studentId
+          && request.resource.data.parentId == '';
+      allow update: if teacherCanWriteClass(resource.data.classId)
+          && request.resource.data.classId == resource.data.classId
+          && request.resource.data.id == studentId
+          && request.resource.data.parentId == resource.data.parentId
+          || (signedIn()
+              && resource.data.parentId == ''
+              && request.resource.data.parentId == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['parentId'])
+              && isParent()
+              && linkedStudent() == studentId)
+          || (signedIn()
+              && resource.data.parentId == ''
+              && request.resource.data.parentId == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['parentId'])
+              && existsAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              )
+              && getAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              ).data.role == 'parent'
+              && getAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              ).data.studentId == studentId
+              && getAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              ).data.rollNumber.lower() == resource.data.rollNumber.lower()
+              && sameClass(getAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              ).data.classId, resource.data.classId))
+          || (signedIn()
+              && resource.data.parentId == request.auth.uid
+              && request.resource.data.parentId == ''
+              && !existsAfter(
+                /databases/$(database)/documents/users/$(request.auth.uid)
+              )
+              && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['parentId']));
+      allow delete: if admin();
+    }
+
+    match /attendance_records/{recordId} {
+      allow get, list: if canReadStudentData(
+        resource.data.classId,
+        resource.data.studentId
+      );
+      allow create, update: if teacherCanWriteClass(
+            request.resource.data.classId
+          )
+          && request.resource.data.studentId is string
+          && request.resource.data.status in ['present', 'absent', 'late']
+          && request.resource.data.date is timestamp
+          && request.resource.data.timestamp is timestamp
+          && (admin() || request.resource.data.markedBy == request.auth.uid)
+          && request.resource.data.dateKey is string
+          && request.resource.data.dateKey.matches(
+            '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          )
+          && recordId
+              == request.resource.data.studentId + '_' + request.resource.data.dateKey
+          && request.resource.data.classId
+              == get(/databases/$(database)/documents/students/$(request.resource.data.studentId)).data.classId;
+      allow delete: if admin();
+    }
+
+    match /results/{resultId} {
+      allow get, list: if canReadStudentData(
+        resource.data.classId,
+        resource.data.studentId
+      );
+      allow create, update: if teacherCanWriteClass(
+            request.resource.data.classId
+          )
+          && request.resource.data.studentId is string
+          && request.resource.data.marks is number
+          && request.resource.data.totalMarks is number
+          && request.resource.data.totalMarks > 0
+          && request.resource.data.marks >= 0
+          && request.resource.data.marks <= request.resource.data.totalMarks
+          && request.resource.data.timestamp is timestamp
+          && request.resource.data.classId
+              == get(/databases/$(database)/documents/students/$(request.resource.data.studentId)).data.classId;
+      allow delete: if admin();
+    }
+
+    match /announcements/{announcementId} {
+      allow get, list: if canReadAnnouncementClass(resource.data.classId)
+          && (admin() || isTeacher() || resource.data.isPublished == true);
+      allow create, update: if teacherCanWriteAnnouncementClass(
+            request.resource.data.classId
+          )
+          && (admin() || request.resource.data.teacherId == request.auth.uid)
+          && request.resource.data.title is string
+          && request.resource.data.description is string
+          && request.resource.data.timestamp is timestamp;
+      allow delete: if admin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get, list: if admin()
+          || (isParent()
+              && parentOwnsStudent(resource.data.studentId))
+          || (isTeacher()
+              && sameClass(teacherClass(), resource.data.classId));
+      allow create: if admin()
+          || (isTeacher()
+              && request.resource.data.type
+                  in ['attendance', 'result', 'announcement']
+              && request.resource.data.title is string
+              && request.resource.data.title.size() > 0
+              && request.resource.data.message is string
+              && request.resource.data.message.size() > 0
+              && request.resource.data.studentId is string
+              && request.resource.data.classId is string
+              && sameClass(
+                teacherClass(),
+                request.resource.data.classId
+              )
+              && studentExists(request.resource.data.studentId)
+              && sameClass(
+                studentData(request.resource.data.studentId).classId,
+                request.resource.data.classId
+              )
+              && request.resource.data.isRead == false
+              && request.resource.data.isImportant is bool
+              && request.resource.data.createdAt is timestamp
+              && (!('status' in request.resource.data)
+                  || request.resource.data.status
+                      in ['present', 'absent', 'late'])
+              && request.resource.data.keys().hasOnly([
+                'type',
+                'title',
+                'message',
+                'studentId',
+                'classId',
+                'status',
+                'isRead',
+                'isImportant',
+                'createdAt'
+              ]));
+      allow update: if isParent()
+          && parentOwnsStudent(resource.data.studentId)
+          && resource.data.isRead == false
+          && request.resource.data.isRead == true
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['isRead']);
+      allow delete: if admin();
+    }
+
+    match /chats/{chatId} {
+      function participantIds(chatData) {
+        return chatData.participants is list
+            ? chatData.participants
+            : [chatData.parentId, chatData.teacherId];
+      }
+
+      function isParticipant() {
+        return signedIn()
+            && request.auth.uid in participantIds(resource.data);
+      }
+
+        function currentChatParticipant() {
+          return (isParent()
+                  && request.auth.uid == resource.data.parentId)
+              || (isTeacher()
+                  && request.auth.uid == resource.data.teacherId)
+              || ((isParent() || isTeacher()) && isParticipant());
+        }
+
+        allow get: if signedIn()
+            && (resource == null || currentChatParticipant());
+        allow list: if currentChatParticipant();
+        allow create: if signedIn()
+            && request.resource.data.parentId is string
+            && request.resource.data.teacherId is string
+            && request.resource.data.studentId is string
+            && request.resource.data.classId is string
+            && request.resource.data.participants
+                == [
+                  request.resource.data.parentId,
+                  request.resource.data.teacherId
+                ]
+            && request.resource.data.hiddenFor == []
+            && linkedParent(
+              request.resource.data.parentId,
+              request.resource.data.studentId,
+              request.resource.data.classId
+            )
+            && ((request.auth.uid == request.resource.data.parentId
+                    && parentOwnsStudent(request.resource.data.studentId)
+                    && sameClass(
+                      parentClass(),
+                      request.resource.data.classId
+                    )
+                    && linkedTeacher(
+                      request.resource.data.teacherId,
+                      request.resource.data.classId
+                    ))
+                || (request.auth.uid == request.resource.data.teacherId
+                    && isTeacher()
+                    && sameClass(
+                      teacherClass(),
+                      request.resource.data.classId
+                    )));
+        allow update: if currentChatParticipant()
+            && request.resource.data.parentId == resource.data.parentId
+            && request.resource.data.teacherId == resource.data.teacherId
+            && request.resource.data.studentId == resource.data.studentId
+            && request.resource.data.classId == resource.data.classId
+            && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['hiddenFor', 'updatedAt'])
+            && request.resource.data.hiddenFor is list
+            && request.resource.data.hiddenFor.hasAll(
+              resource.data.get('hiddenFor', [])
+            )
+            && request.resource.data.hiddenFor.size()
+                <= resource.data.get('hiddenFor', []).size() + 1
+            && (request.auth.uid in request.resource.data.hiddenFor
+                || request.resource.data.hiddenFor.size()
+                    == resource.data.get('hiddenFor', []).size());
+        allow delete: if false;
+
+      match /messages/{messageId} {
+        function parentChat() {
+          return get(
+            /databases/$(database)/documents/chats/$(chatId)
+          ).data;
+        }
+
+        function canAccessChat() {
+          return (isParent()
+                  && request.auth.uid == parentChat().parentId)
+              || (isTeacher()
+                  && request.auth.uid == parentChat().teacherId);
+        }
+
+        allow get, list: if canAccessChat();
+        allow create: if canAccessChat()
+            && request.resource.data.senderId == request.auth.uid
+            && request.resource.data.recipientId
+                in participantIds(parentChat())
+            && request.resource.data.recipientId != request.auth.uid
+            && request.resource.data.receiverId
+                in participantIds(parentChat())
+            && request.resource.data.receiverId != request.auth.uid
+            && request.resource.data.receiverId
+                == request.resource.data.recipientId
+            && request.resource.data.message is string
+            && request.resource.data.message.size() > 0
+            && request.resource.data.timestamp is timestamp;
+        allow update: if canAccessChat()
+            && (
+              (request.auth.uid == resource.data.recipientId
+                && request.resource.data.diff(resource.data).affectedKeys()
+                    .hasOnly(['isRead'])
+                && request.resource.data.isRead == true)
+              || (request.auth.uid == resource.data.senderId
+                && resource.data.isDeleted != true
+                && request.resource.data.isDeleted == true
+                && request.resource.data.diff(resource.data).affectedKeys()
+                    .hasOnly([
+                      'isDeleted',
+                      'deletedAt',
+                      'deletedBy',
+                      'body',
+                      'message'
+                    ])
+                && request.resource.data.deletedBy == request.auth.uid
+                && request.resource.data.body == ''
+                && request.resource.data.message == ''));
+        allow delete: if false;
+      }
+    }
+  }
+}
